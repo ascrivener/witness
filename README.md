@@ -188,6 +188,7 @@ rules/                     refine and accumulate rules, host-independent and uni
 service/                   the JAM service: host-call glue around `rules` (jam-pvm-common 0.1.29)
 check/                     `declare_check!` and `declare_full_check!` for writing checks, and an allocator
 checks/factor/             sample: x is a nontrivial factor of N (params: N)
+checks/factor-all/         sample: x is nontrivial factors of N1, ..., Nk, one each (params: the Ns)
 checks/blake2b-preimage/   sample: x is a Blake2b-256 preimage of H (params: H)
 checks/dictionary/         sample: x is dictionary words hashing to D leading zero bits (blob: the
                            dictionary; params: D)
