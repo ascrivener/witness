@@ -231,8 +231,8 @@ for none. The server reads it when it starts.
 | `check_limits.memory_mb` | 1024 | the most memory (address space) the process running a check may use |
 
 Amounts are strings of decimal digits, in the asset's smallest unit. Rewards, commit deposits and
-attest deposits all count as cost. If you allow `commit_witness`, allow `reveal_witness` too, or the
-agent can only lose its deposits.
+attest deposits all count as cost. The server won't start if `commit_witness` is allowed without
+`reveal_witness`: the agent could only lose its deposits.
 
 `init` writes a configuration for `sim` that allows all seven tools, with limits for `test` of 500
 an operation, 1000 a day, and approval above 200.
