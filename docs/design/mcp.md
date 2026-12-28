@@ -126,6 +126,9 @@ awaiting_approval -> prepared -> submitted -> applied
 - After a restart, or a submission whose fate is unknown, the server decides from the chain: is the
   commitment there, the bounty there with these terms, the nonce used? It sends the same bytes
   again if not. It never signs a replacement while the first could still land.
+- On a node, the slot and storage are read together, at the finalized block. So a witness is never
+  revealed on a commitment that a reorganization could still undo, which would let a copier commit
+  first.
 - `idempotency_key`: the same key and arguments return the same operation. The same key with other
   arguments is an error.
 - `commit_witness` runs the check first and refuses a witness it doesn't accept, a bounty that
@@ -139,7 +142,8 @@ configured `checks`, its own store, and `exchange`, a directory of files named b
 hash (`blobs/HASH`) and attestation id (`claims/ID`). It checks every byte against the name, so
 whoever fills the directory can only withhold. How it's shared (a mount, a sync tool, a static
 site mirrored locally) is the operator's choice. After a reveal applies, the server publishes the
-witness there, since the reveal has made it public.
+witness there, since the reveal has made it public, and likewise an attestation's claim once it's
+recorded.
 
 ## Tools
 
@@ -157,12 +161,12 @@ also as `structuredContent`. Errors set `isError` with `{ "error": CODE, "messag
 | `list_attestations`, `get_attestation` | `check`; `attestation` | claims at hand, and whether each is recorded on chain |
 | `read_artifact` | `hash`, `offset`, `len` | |
 | `evaluate_witness` | `bounty`, `witness`, `trust` | runs the reveal's refine locally: accepted or why not, gas used |
-| `verify_disclosure` | `bounty`, `hunter`, `salt`, `witness` | whether that commitment is on chain, and whether the check accepts the witness |
+| `verify_disclosure` | `bounty`, `hunter`, `salt`, `witness`, `trust` | whether that commitment is on chain, and whether the check accepts the witness |
 | `list_operations`, `get_operation` | `state`; `operation` | also reconciles with the chain |
 | `wait_for_slot` | `slot`, `seconds` | returns at the slot or after at most 30 seconds; in `sim`, passes the slots |
 | **Local** | | |
 | `add_artifact` | `data`, `publish` | stores bytes, returns their hash |
-| **State-changing** (all take `idempotency_key`, `dry_run`) | | |
+| **State-changing** (all take `idempotency_key` and `dry_run`, but for the last two, which are safe to repeat) | | |
 | `create_bounty` | `check`, `params`, `blobs`, `asset`, `reward`, `check_gas`, `expires_in`, `claim_window`, `disclosure_window`, `bind_claim` | escrows the reward |
 | `commit_witness` | `bounty`, `witness`, `trust` | locks the commit deposit |
 | `reveal_witness` | `bounty` | publishes the witness |
@@ -174,7 +178,8 @@ also as `structuredContent`. Errors set `isError` with `{ "error": CODE, "messag
 A blob or `trust` entry is `{ "artifact": HASH }` for a plain blob, or
 `{ "attestation": ID, "entry": N }`. `dry_run` runs the preflight and the policy and returns the
 cost, the balance after, the check's gas and whether approval is needed. It signs and records
-nothing.
+nothing, but for one thing: for `create_attestation` it keeps the claim in the local store and returns
+its id, which a `bind_claim` bounty needs committed to before the attestation exists.
 
 ## Coordination without new primitives
 
