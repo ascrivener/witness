@@ -76,10 +76,11 @@ fn hex(bytes: &[u8]) -> String {
 	bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Wait for an exclusive lock on `file`, held until it's closed.
+/// Open the file at `path`, waiting for an exclusive lock on it, which closing it releases.
 #[cfg(unix)]
-fn lock_exclusive(file: &File) -> std::io::Result<()> {
+fn open_locked(path: &Path) -> std::io::Result<File> {
 	use std::os::fd::AsRawFd;
+	let file = File::options().create(true).append(true).open(path)?;
 	// SAFETY: flock takes no pointers, and `file` keeps the descriptor open.
 	while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
 		let e = std::io::Error::last_os_error();
@@ -88,13 +89,29 @@ fn lock_exclusive(file: &File) -> std::io::Result<()> {
 			return Err(e);
 		}
 	}
-	Ok(())
+	Ok(file)
+}
+
+/// As on Unix, but the lock is opening the file at all: while it's open with no sharing, nobody
+/// else can open it.
+#[cfg(windows)]
+fn open_locked(path: &Path) -> std::io::Result<File> {
+	use std::os::windows::fs::OpenOptionsExt;
+	const ERROR_SHARING_VIOLATION: i32 = 32;
+	loop {
+		match File::options().create(true).append(true).share_mode(0).open(path) {
+			Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
+				std::thread::sleep(std::time::Duration::from_millis(10));
+			},
+			opened => return opened,
+		}
+	}
 }
 
 /// Better no chain than one that processes can overwrite for each other.
-#[cfg(not(unix))]
-fn lock_exclusive(_: &File) -> std::io::Result<()> {
-	Err(std::io::Error::new(ErrorKind::Unsupported, "locking it is only implemented on Unix"))
+#[cfg(not(any(unix, windows)))]
+fn open_locked(_: &Path) -> std::io::Result<File> {
+	Err(std::io::Error::new(ErrorKind::Unsupported, "no way to lock it on this system"))
 }
 
 /// What became of a work item. Displays as `witness-sim items` prints it.
@@ -152,8 +169,7 @@ impl Sim {
 	fn lock(dir: &Path) -> Result<Sim, String> {
 		let cannot = |e| format!("cannot open the chain in {}: {e}", dir.display());
 		std::fs::create_dir_all(dir).map_err(cannot)?;
-		let lock = File::options().create(true).append(true).open(dir.join(LOCK)).map_err(cannot)?;
-		lock_exclusive(&lock).map_err(cannot)?;
+		let lock = open_locked(&dir.join(LOCK)).map_err(cannot)?;
 		Ok(Sim { dir: dir.into(), state: State::default(), lines: Vec::new(), _lock: lock })
 	}
 
