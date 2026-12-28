@@ -10,7 +10,7 @@ use crate::{
 	rules::View,
 };
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{cell::{Cell, RefCell}, collections::BTreeMap};
 use witness_types::{BlobRef, Bounty, BountyId, BountyStatus, BountyTerms, Claim, CommitRecord, Hash, MIN_COMMIT_AGE, REVEAL_GRACE, Slot, StorageKey};
 
 /// The most blobs listed of a bounty, which may have thousands.
@@ -85,36 +85,45 @@ pub fn cost_json(cost: &Cost) -> Value {
 	cost.iter().map(|(asset, amount)| (asset_name(asset), amount.to_string())).collect::<BTreeMap<_, _>>().into_iter().collect()
 }
 
+/// The most read of claim files to say what one bounty's are. No reveal could cite more.
+const MAX_LOOK: u64 = 256 << 20;
+
 /// Which artifacts are at hand, each looked for once.
 pub struct AtHand<'a> {
 	cx: &'a Context,
 	blobs: RefCell<BTreeMap<Hash, bool>>,
 	claims: RefCell<BTreeMap<Hash, bool>>,
+	budget: Cell<u64>,
 }
 
 impl<'a> AtHand<'a> {
 	pub fn new(cx: &'a Context) -> Self {
-		AtHand { cx, blobs: Default::default(), claims: Default::default() }
+		AtHand { cx, blobs: Default::default(), claims: Default::default(), budget: Cell::new(MAX_LOOK) }
 	}
 
-	pub fn blob(&self, hash: &Hash) -> bool {
-		*self.blobs.borrow_mut().entry(*hash).or_insert_with(|| self.cx.artifacts.get(hash).is_some())
+	pub fn blob(&self, hash: &Hash, len: u32) -> bool {
+		*self.blobs.borrow_mut().entry(*hash).or_insert_with(|| self.cx.artifacts.has(hash, len))
 	}
 
 	pub fn claim(&self, id: &Hash) -> bool {
-		*self.claims.borrow_mut().entry(*id).or_insert_with(|| self.cx.artifacts.claim(id).is_some())
+		*self.claims.borrow_mut().entry(*id).or_insert_with(|| {
+			let mut budget = self.budget.get();
+			let found = self.cx.artifacts.has_claim(id, &mut budget);
+			self.budget.set(budget);
+			found
+		})
 	}
 
 	fn reference(&self, blob: &BlobRef) -> bool {
 		match blob {
-			BlobRef::Blob(b) => self.blob(&b.hash),
+			BlobRef::Blob(b) => self.blob(&b.hash, b.len),
 			BlobRef::Attested { attestation, .. } => self.claim(attestation),
 		}
 	}
 
 	/// Whether everything a reveal needs is.
 	pub fn all(&self, terms: &BountyTerms) -> bool {
-		self.blob(&terms.check_hash) && terms.blobs.iter().all(|b| self.reference(b))
+		self.blob(&terms.check_hash, terms.check_len) && terms.blobs.iter().all(|b| self.reference(b))
 	}
 }
 
@@ -175,9 +184,9 @@ impl Context {
 		out["untrusted"] = json!({ "params": untrusted(&bounty.terms.params, usize::MAX) });
 		out["slot"] = view.slot.into();
 		out["check"]["len"] = bounty.terms.check_len.into();
-		out["check"]["at_hand"] = at_hand.blob(&bounty.terms.check_hash).into();
+		out["check"]["at_hand"] = at_hand.blob(&bounty.terms.check_hash, bounty.terms.check_len).into();
 		let blob = |b: &BlobRef| match b {
-			BlobRef::Blob(h) => json!({ "artifact": hex(&h.hash), "len": h.len, "at_hand": at_hand.blob(&h.hash) }),
+			BlobRef::Blob(h) => json!({ "artifact": hex(&h.hash), "len": h.len, "at_hand": at_hand.blob(&h.hash, h.len) }),
 			BlobRef::Attested { attestation, entry } =>
 				json!({ "attestation": hex(attestation), "entry": entry, "at_hand": at_hand.claim(attestation) }),
 		};

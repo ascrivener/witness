@@ -5,7 +5,7 @@ use std::{
 	fs::{self, File, OpenOptions},
 	io::{self, Read, Write},
 	os::unix::fs::{MetadataExt, OpenOptionsExt},
-	path::{Path, PathBuf},
+	path::{Component, Path, PathBuf},
 };
 
 /// The biggest file read: a check's blobs may be 16 MiB in all, and a claim file adds a little.
@@ -80,6 +80,29 @@ pub fn read_private(path: &Path) -> io::Result<Vec<u8>> {
 	read_open(file, 4096)
 }
 
+/// Where `path` is, or will be once what's missing of it is made: some of these directories are
+/// first made after they're looked at.
+fn resolve(path: &Path) -> io::Result<PathBuf> {
+	let mut real = PathBuf::new();
+	for part in std::path::absolute(path)?.components() {
+		match part {
+			// `real` has no symlinks left, so this is its parent.
+			Component::ParentDir => {
+				real.pop();
+			},
+			part => {
+				real.push(part);
+				match real.symlink_metadata() {
+					Err(e) if e.kind() == io::ErrorKind::NotFound => {},
+					// An error for a symlink to nothing: it could come to lead anywhere.
+					_ => real = fs::canonicalize(&real)?,
+				}
+			},
+		}
+	}
+	Ok(real)
+}
+
 /// The directory tools may read files from.
 pub struct Workspace(PathBuf);
 
@@ -88,9 +111,7 @@ impl Workspace {
 	pub fn open(dir: &Path, private: &[&Path]) -> std::result::Result<Workspace, String> {
 		let root = fs::canonicalize(dir).map_err(|e| format!("workspace {}: {e}", dir.display()))?;
 		for path in private {
-			// One that doesn't exist yet can't be read yet, but its directory says where it will be.
-			let real = fs::canonicalize(path).or_else(|_| fs::canonicalize(path.parent().unwrap_or(path)));
-			if real.is_ok_and(|real| real.starts_with(&root)) {
+			if resolve(path).map_err(|e| format!("{}: {e}", path.display()))?.starts_with(&root) {
 				return Err(format!("{} is inside the workspace, where the agent can read it", path.display()));
 			}
 		}
@@ -185,6 +206,16 @@ mod tests {
 		assert!(Workspace::open(&dir.join("in"), &[&dir.join("in/key")]).is_err());
 		assert!(Workspace::open(&dir, &[&dir.join("in")]).is_err());
 		assert!(Workspace::open(&dir.join("in"), &[&dir.join("key")]).is_ok());
+		// Nor what will be there, however it's reached.
+		let open = |private: &str| Workspace::open(&dir.join("in"), &[&dir.join(private)]);
+		symlink("in", dir.join("link")).unwrap();
+		symlink("in/later", dir.join("dangling")).unwrap();
+		for path in ["in/a/state", "in/a/b/c/state", "a/../in/state", "a/b/../../in/c/state", "link/a/state", "dangling", "dangling/a"] {
+			assert!(open(path).is_err(), "{path}");
+		}
+		for path in ["a/b/state", "in/../state", "in/a/../../state", "in-not/a/state", "link/../a/state"] {
+			assert!(open(path).is_ok(), "{path}");
+		}
 	}
 
 	#[test]
