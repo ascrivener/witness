@@ -453,6 +453,8 @@ fn attested_work() {
 	assert_eq!(a.error("create_bounty", with(bounty("accepts", 1), json!({ "blobs": [{ "attestation": id, "entry": 2 }] }))), "invalid_input");
 	a.call("create_bounty", with(bounty("accepts", 100), json!({ "blobs": blobs, "bind_claim": true })));
 	let planned = b.call("create_attestation", with(attest("two"), json!({ "dry_run": true })))["terms"]["attestation"].clone();
+	let published = |id: &Value| exists(&world.dir.join("exchange/claims").join(id.as_str().unwrap()));
+	assert!(published(&id) && !published(&planned), "a claim is published once it's recorded");
 	let trust = json!([{ "attestation": planned, "entry": 0 }]);
 	let witness = |hex: &Value| json!({ "bounty": 0, "witness": { "hex": hex }, "trust": trust });
 	let unbound = b.call("evaluate_witness", witness(&json!("aa")));

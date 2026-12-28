@@ -15,7 +15,10 @@ use std::{
 	collections::BTreeMap,
 	fs::{self, DirBuilder, File, OpenOptions},
 	io,
-	os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+	os::{
+		fd::AsRawFd,
+		unix::fs::{DirBuilderExt, OpenOptionsExt},
+	},
 	path::{Path, PathBuf},
 	time::{SystemTime, UNIX_EPOCH},
 };
@@ -183,7 +186,7 @@ pub struct Journal {
 	dir: PathBuf,
 	operations: Vec<Operation>,
 	/// Held for as long as this process may sign. `None` if it only reads.
-	lock: Option<File>,
+	lock: Option<Lock>,
 }
 
 /// Make `dir` and those above it, letting others through but not letting them list it: approvals
@@ -200,20 +203,20 @@ impl Journal {
 		for dir in ["operations", "extrinsics"] {
 			make_dir(&state_dir.join(dir), 0o700).map_err(failed)?;
 		}
-		let lock = OpenOptions::new()
+		let file = OpenOptions::new()
 			.write(true)
 			.create(true)
 			.truncate(false)
 			.mode(0o600)
 			.open(state_dir.join("lock"))
 			.map_err(failed)?;
-		match lock.try_lock() {
-			Ok(()) => {},
-			Err(fs::TryLockError::WouldBlock) => {
+		let lock = match Lock::take(file) {
+			Ok(lock) => lock,
+			Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
 				return Err(format!("state_dir {}: another witness-mcp is using it", state_dir.display()));
 			},
-			Err(fs::TryLockError::Error(e)) => return Err(failed(e)),
-		}
+			Err(e) => return Err(failed(e)),
+		};
 		for entry in fs::read_dir(state_dir.join("operations")).map_err(failed)? {
 			let entry = entry.map_err(failed)?;
 			if entry.file_name().to_string_lossy().starts_with(TEMP) {
@@ -327,6 +330,28 @@ impl Journal {
 			})
 			.filter_map(|o| o.cost.get(&asset))
 			.fold(0, |sum: Amount, a| sum.saturating_add(*a))
+	}
+}
+
+/// A lock on a file, until it's dropped. (Rust has these since 1.89, later than the README asks for.)
+struct Lock(File);
+
+impl Lock {
+	fn take(file: File) -> io::Result<Lock> {
+		// SAFETY: a plain system call, on a descriptor that's open.
+		if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+			return Err(io::Error::last_os_error());
+		}
+		Ok(Lock(file))
+	}
+}
+
+impl Drop for Lock {
+	/// Closing it isn't enough: a child being started on another thread has a copy until it runs its
+	/// program.
+	fn drop(&mut self) {
+		// SAFETY: as above.
+		unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
 	}
 }
 
