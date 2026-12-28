@@ -13,9 +13,7 @@ import os
 import random
 import secrets
 import subprocess
-from pathlib import Path
 
-REPOSITORY = Path(__file__).resolve().parents[2]
 SERVICE = 1
 TEST_ASSET = (2**32 - 1).to_bytes(4, "little") + bytes(4)
 COMMIT_DEPOSIT = 10
@@ -75,30 +73,16 @@ class Chain:
 
     def __init__(self, directory, tools):
         self.directory, self.tools = directory, tools
-        self.run("witness-sim", "create-service", REPOSITORY / "out/witness-service.jam", "0")
-        self.item(self.run("witness", "propose", "--service", SERVICE, "--nonce", 0, "--fee-asset", "test",
-                           "--commit-deposit", COMMIT_DEPOSIT, "--attest-deposit", 10))
-
-    def run(self, tool, *args):
-        env = {**os.environ, "WITNESS_SIM_DIR": str(self.directory)}
-        done = subprocess.run([self.tools / tool, *map(str, args)], env=env, cwd=REPOSITORY, capture_output=True, text=True)
-        if done.returncode != 0:
-            raise RuntimeError(f"{tool} {args[0]}: {done.stderr.strip()}")
-        return done.stdout.strip()
-
-    def item(self, payload):
-        self.run("witness-sim", "item", SERVICE, payload)
 
     def storage(self, key):
-        try:
-            return bytes.fromhex(self.run("witness-sim", "inspect", "storage", "--raw", SERVICE, "0x" + key.hex())[2:])
-        except RuntimeError as e:
-            if "no such key" in str(e):
-                return None
-            raise
-
-    def mint(self, account, amount):
-        self.item((bytes([0]) + account + amount.to_bytes(16, "little")).hex())
+        env = {**os.environ, "WITNESS_SIM_DIR": str(self.directory)}
+        command = [self.tools / "witness-sim", "inspect", "storage", "--raw", str(SERVICE), "0x" + key.hex()]
+        done = subprocess.run(command, env=env, capture_output=True, text=True)
+        if done.returncode == 0:
+            return bytes.fromhex(done.stdout.strip()[2:])
+        if "no such key" in done.stderr:
+            return None
+        raise RuntimeError(f"witness-sim: {done.stderr.strip()}")
 
     def balance(self, account):
         return int.from_bytes(self.storage(bytes([5]) + account + TEST_ASSET) or b"", "little")
@@ -114,37 +98,35 @@ class Chain:
         return int.from_bytes(self.storage(bytes([3])) or b"", "little")
 
 
-ALLOW = ["create_bounty", "commit_witness", "reveal_witness", "finalize_bounty", "reclaim_bounty",
-         "create_attestation", "disclose_witness"]
+class Operator:
+    """Whoever runs an agent's server: does with witness-mcp's own commands what no tool lets the
+    agent do."""
 
+    def __init__(self, directory, tools, sim, exchange, checks):
+        """Set an agent up in `directory`, with `checks` its operator knows, by name."""
+        self.directory, self.config = directory, directory / "witness-mcp.json"
+        self.program = str(tools / "witness-mcp")
+        named = [part for name, file in checks.items() for part in ("--check", f"{name}={file}")]
+        self.run("init", directory, "--sim-dir", sim, "--exchange", exchange, *named)
+        self.account = bytes.fromhex(self.command("account"))
 
-def set_up(directory, chain, exchange, checks, limits=None, seconds=60):
-    """Do what an operator does for a new agent: make its key and write its configuration."""
-    directory.mkdir()
-    for name in ("workspace", "approvals"):
-        (directory / name).mkdir()
-    descriptor = os.open(directory / "key", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w") as key:
-        key.write(secrets.token_hex(32) + "\n")
-    config = {
-        "mode": "sim",
-        "sim_dir": str(chain.directory),
-        "service": SERVICE,
-        "key_file": "key",
-        "state_dir": "state",
-        "workspace": "workspace",
-        "exchange": str(exchange),
-        "approvals_dir": "approvals",
-        "checks": checks,
-        "policy": {
-            "allow": ALLOW,
-            "limits": {"test": limits or {"per_op": "1000", "per_day": "2000", "approve_above": "1000"}},
-        },
-        "check_limits": {"gas": 5_000_000_000, "seconds": seconds, "memory_mb": 1024},
-    }
-    path = directory / "config.json"
-    path.write_text(json.dumps(config, indent=2) + "\n")
-    return path
+    def run(self, *args):
+        done = subprocess.run([self.program, *map(str, args)], capture_output=True, text=True)
+        if done.returncode != 0:
+            raise RuntimeError(f"witness-mcp {args[0]}: {done.stderr.strip()}")
+        return done.stdout.strip()
+
+    def command(self, *args):
+        return self.run(*args, "--config", self.config)
+
+    def configure(self, change):
+        """Edit the configuration. A server reads it when it starts."""
+        config = json.loads(self.config.read_text())
+        change(config)
+        self.config.write_text(json.dumps(config, indent=2) + "\n")
+
+    def serve(self):
+        return [self.program, "serve", "--config", str(self.config)]
 
 
 def endless_check():

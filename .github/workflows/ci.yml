@@ -14,6 +14,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
       - run: python3 scripts/mcp/test.py
+      # The guide's tool reference is what the server says.
+      - run: python3 scripts/mcp/reference.py --check
 
   blobs:
     runs-on: ubuntu-latest
@@ -28,3 +30,4 @@ jobs:
         with:
           name: blobs
           path: out/
+      - run: python3 scripts/mcp/demo.py
