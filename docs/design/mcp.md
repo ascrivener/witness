@@ -33,7 +33,8 @@ agent (untrusted) --stdio, JSON-RPC--> witness-mcp --+--> witness-sim (library) 
 
 One process an agent, one account a process. Stdio only: no port to protect. MCP is plain
 JSON-RPC over lines, so the server implements the few methods it needs with `serde_json` and
-takes no SDK or async runtime.
+takes no SDK or async runtime. Clients may probe for a newer protocol before `initialize`, so an
+unknown method gets a JSON-RPC error at any time, and the server carries on.
 
 **Preflight with the service's own rules.** Before anything is submitted, the server runs the
 exact op through `witness_rules::refine` and `accumulate` against the chain's current state. That
@@ -52,7 +53,7 @@ The simulator likewise. Node access goes through the repository's scripts.
 | Operator (config, key file, approvals) | everything | |
 | Agent (the model, its client) | nothing beyond the policy | keys, limits, arbitrary signing, files outside its workspace |
 | Bounties, checks, blobs, artifacts, disclosures | nothing | instructions, resource use, matching their hashes |
-| Node | liveness; state it reports | its chain is checked against a pinned genesis and code hash |
+| Node | liveness; state it reports | it is asked whether it knows the pinned genesis block, and its service's code hash is checked |
 
 - **Keys.** The key is a file (mode 0600, refused otherwise). No tool returns it, and none signs
   bytes or ops the caller supplies: each tool builds one kind of op. Admin ops, withdrawals and the
@@ -185,8 +186,10 @@ own. Two properties of the market shape how well that works.
 them and commit to the parent bounty first. The existing disclosure window solves it. A posts the
 sub-bounties with one. Each hunter commits, then shows A the witness and salt privately. A checks
 them against the chain with `verify_disclosure`, combines them, and commits to the parent. The
-pieces go public after that, and later copies lose. The hunter is safe too: their commitment is the
-earlier one, and anyone who reveals it pays them.
+pieces go public after that, and later copies lose. A hunter who discloses is paid as long as their
+commitment is revealed in time: it's the earlier one, and whoever reveals it pays them. One who goes
+quiet can lose to a later commitment to the same witness, the buyer's included. The window hides the
+pieces from outsiders only: whoever holds all of them can commit to the parent first.
 
 **The chain pays for a valid reveal, not for delivery.** State keeps the witness's hash. A buyer who
 needs the bytes gets them from the hunter's disclosure, the exchange, or JAM's data availability.
