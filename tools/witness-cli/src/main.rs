@@ -12,15 +12,11 @@ use codec::{Decode, Encode};
 use ed25519_dalek::{Signer, SigningKey};
 use std::{collections::HashMap, process::ExitCode};
 use mock_token::{BalanceKey, Holder, TokenOp};
+use witness_cli::{Attest, Blob, Built, Cited, Reveal, blob_hash, from_hex, to_hex};
 use witness_types::{
-	Citations,
-	Account, AccountId, AdminAction, Amount, Asset, Attestation, AttestationClaim, AttestationId, BlobAt,
-	BlobHash, BlobRef, Blobs, Bounty, BountyTerms, CommitRecord, Config, Hash, MIN_CLAIM_WINDOW, Op,
-	Proposal, StorageKey, TEST_ASSET, TrustedRef, Verified, Witness, blake2b256, merkle,
+	Account, AccountId, AdminAction, Amount, Asset, Attestation, Bounty, BountyTerms, CommitRecord, Config, Hash,
+	MIN_CLAIM_WINDOW, Op, Proposal, StorageKey, TEST_ASSET, Verified, blake2b256,
 };
-
-/// The longest witness `attest` puts in the op itself; a longer one is an extrinsic.
-const INLINE_WITNESS: usize = 1024;
 
 const USAGE: &str = "\
 usage: witness <command> [--flag value ...]
@@ -161,11 +157,9 @@ impl Flags {
 		let salt = self.hex("salt")?;
 		Ok(<Hash>::try_from(&salt[..]).unwrap_or_else(|_| blake2b256(&salt)))
 	}
-	/// The `--check` blob, and its hash and length.
-	fn check(&self) -> Result<(Hash, u32, Vec<u8>), String> {
-		let data = read(self.str("check")?)?;
-		let blob = blob_hash(&data);
-		Ok((blob.hash, blob.len, data))
+	/// The `--check` blob.
+	fn check(&self) -> Result<Vec<u8>, String> {
+		read(self.str("check")?)
 	}
 	/// A comma-separated list flag, empty if absent.
 	fn list(&self, name: &str) -> Result<Vec<&str>, String> {
@@ -214,32 +208,18 @@ impl Flags {
 			.collect()
 	}
 	/// The `--blobs`, with the claims of the attested ones and the data of the plain ones.
-	fn blobs(&self) -> Result<Vec<(BlobRef, Blob)>, String> {
+	fn blobs(&self) -> Result<Vec<Blob>, String> {
 		self.list("blobs")?
 			.into_iter()
 			.map(|blob| match claim_entry(blob)? {
-				Some((cited, entry)) => {
-					Ok((BlobRef::Attested { attestation: cited.0.id(), entry }, Blob::Attested(cited, entry)))
-				},
-				None => {
-					let data = read(blob)?;
-					Ok((BlobRef::Blob(blob_hash(&data)), Blob::Plain(data)))
-				},
+				Some((cited, entry)) => Ok(Blob::Attested(cited, entry)),
+				None => Ok(Blob::Plain(read(blob)?)),
 			})
 			.collect()
 	}
 	fn extrinsics(&self) -> Result<&str, String> {
 		self.str("extrinsics")
 	}
-}
-
-/// What a claim file holds: an attestation's claim and its subjects, which citing it needs.
-type Cited = (AttestationClaim, Blobs);
-
-/// A blob of a bounty, as given to `--blobs`.
-enum Blob {
-	Attested(Cited, u32),
-	Plain(Vec<u8>),
 }
 
 /// `CLAIM:ENTRY` as a claim and an entry, or `None` if it isn't of that form.
@@ -249,54 +229,14 @@ fn claim_entry(s: &str) -> Result<Option<(Cited, u32)>, String> {
 	Ok(Some((read_claim(path)?, entry)))
 }
 
-/// The claims and references for trusting `subjects`, each claim once, with the subjects added to
-/// extrinsic `extrinsic`'s `blobs`.
-fn cite(subjects: &[(Cited, u32)], extrinsic: u8, blobs: &mut Blobs) -> Result<(Vec<AttestationClaim>, Vec<TrustedRef>), String> {
-	let mut ids: Vec<AttestationId> = Vec::new();
-	let mut claims = Vec::new();
-	let mut trusted = Vec::new();
-	for ((claim, list), entry) in subjects {
-		let id = claim.id();
-		let i = ids.iter().position(|i| *i == id).unwrap_or_else(|| {
-			ids.push(id);
-			claims.push(claim.clone());
-			ids.len() - 1
-		});
-		let subject = list.get(*entry as usize).ok_or_else(|| format!("the claim has no subject {entry}"))?;
-		let leaves: Vec<Hash> = list.iter().map(|s| merkle::leaf(&blake2b256(s))).collect();
-		let blob = BlobAt { extrinsic, index: blobs.len() as u32 };
-		blobs.push(subject.clone());
-		trusted.push(TrustedRef { claim: i as u16, entry: *entry, blob, path: merkle::path(&leaves, *entry as usize) });
-	}
-	Ok((claims, trusted))
-}
-
-/// Write an op's extrinsics to `dir`, as files `0`, `1`, ..., replacing what was there: the check
-/// blob, whole, then `lists` of blobs, then the op's citations, whole, if it cites anything.
-/// Returns the citations' extrinsic.
-fn write_extrinsics(dir: &str, check: &[u8], lists: &[Blobs], citations: Citations) -> Result<Option<u8>, String> {
+/// Write an op's extrinsics to `dir`, as files `0`, `1`, ..., replacing what was there.
+fn write_extrinsics(dir: &str, extrinsics: &[Vec<u8>]) -> Result<(), String> {
 	let _ = std::fs::remove_dir_all(dir);
 	std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {dir}: {e}"))?;
-	write(&format!("{dir}/0"), check)?;
-	for (i, blobs) in lists.iter().enumerate() {
-		write(&format!("{dir}/{}", i + 1), &blobs.encode())?;
+	for (i, extrinsic) in extrinsics.iter().enumerate() {
+		write(&format!("{dir}/{i}"), extrinsic)?;
 	}
-	if citations.claims.is_empty() && citations.trusted.is_empty() {
-		return Ok(None);
-	}
-	let at = lists.len() + 1;
-	write(&format!("{dir}/{at}"), &citations.encode())?;
-	Ok(Some(at as u8))
-}
-
-/// A witness of more than a few bytes goes in extrinsic `at` of its own, the next after the op's
-/// others: a work package's payloads have little room.
-fn extrinsic_witness(dir: &str, witness: Vec<u8>, at: u8) -> Result<Witness, String> {
-	if witness.len() <= INLINE_WITNESS {
-		return Ok(Witness::Inline(witness));
-	}
-	write(&format!("{dir}/{at}"), &witness)?;
-	Ok(Witness::Extrinsic(at))
+	Ok(())
 }
 
 fn write(path: &str, data: &[u8]) -> Result<(), String> {
@@ -316,10 +256,6 @@ fn parse_asset(s: &str) -> Result<Asset, String> {
 	Ok(Asset { service: service.parse().map_err(|_| bad())?, id: id.parse().map_err(|_| bad())? })
 }
 
-fn blob_hash(data: &[u8]) -> BlobHash {
-	BlobHash { hash: blake2b256(data), len: data.len() as u32 }
-}
-
 fn read_claim(path: &str) -> Result<Cited, String> {
 	Cited::decode(&mut &read(path)?[..]).map_err(|e| format!("{path} is not a claim: {e}"))
 }
@@ -329,13 +265,13 @@ fn decode<T: Decode + std::fmt::Debug>(bytes: &[u8]) -> Result<String, String> {
 }
 
 fn run(command: &str, f: &Flags) -> Result<(), String> {
-	let op = match command {
+	let built: Built = match command {
 		"account" => {
 			println!("0x{}", to_hex(&f.account("seed")?));
 			return Ok(());
 		},
 		"hash" => {
-			println!("0x{}", to_hex(&f.check()?.0));
+			println!("0x{}", to_hex(&blob_hash(&f.check()?).hash));
 			return Ok(());
 		},
 		"decode" => {
@@ -415,14 +351,14 @@ fn run(command: &str, f: &Flags) -> Result<(), String> {
 			println!("{}", decode::<Amount>(&f.hex("balance")?)?);
 			return Ok(());
 		},
-		"mint" => Op::Mint { to: f.account("to")?, amount: f.num("amount")? },
+		"mint" => witness_cli::mint(f.account("to")?, f.num("amount")?),
 		"withdraw" => {
 			let service: u32 = f.num("service")?;
 			let account = f.key("account")?;
 			let (nonce, asset, amount, to) = (f.num("nonce")?, f.asset("asset")?, f.num("amount")?, f.account("to")?);
 			let account_id = account.verifying_key().to_bytes();
 			let message = witness_types::withdraw_message(service, &account_id, nonce, &asset, amount, &to);
-			Op::Withdraw { account: account_id, nonce, asset, amount, to, signature: account.sign(&message).to_bytes() }
+			Op::Withdraw { account: account_id, nonce, asset, amount, to, signature: account.sign(&message).to_bytes() }.into()
 		},
 		"propose" => {
 			let service: u32 = f.num("service")?;
@@ -430,29 +366,29 @@ fn run(command: &str, f: &Flags) -> Result<(), String> {
 			let (nonce, action) = (f.num("nonce")?, f.action()?);
 			let admin_id = admin.verifying_key().to_bytes();
 			let message = witness_types::propose_message(service, &admin_id, nonce, &action);
-			Op::Propose { admin: admin_id, nonce, action, signature: admin.sign(&message).to_bytes() }
+			Op::Propose { admin: admin_id, nonce, action, signature: admin.sign(&message).to_bytes() }.into()
 		},
-		"apply" => Op::Apply { id: f.num("id")? },
+		"apply" => Op::Apply { id: f.num("id")? }.into(),
 		"cancel" => {
 			let service: u32 = f.num("service")?;
 			let admin = f.admin()?;
 			let (nonce, id) = (f.num("nonce")?, f.num("id")?);
 			let admin_id = admin.verifying_key().to_bytes();
 			let message = witness_types::cancel_message(service, &admin_id, nonce, id);
-			Op::Cancel { admin: admin_id, nonce, id, signature: admin.sign(&message).to_bytes() }
+			Op::Cancel { admin: admin_id, nonce, id, signature: admin.sign(&message).to_bytes() }.into()
 		},
 		"create" => {
 			let service: u32 = f.num("service")?;
 			let maker = f.key("maker")?;
 			let nonce = f.num("nonce")?;
-			let (check_hash, check_len, _) = f.check()?;
+			let check = blob_hash(&f.check()?);
 			let claim_window =
 				if f.has("claim-window") { f.num("claim-window")? } else { MIN_CLAIM_WINDOW };
 			let terms = BountyTerms {
-				check_hash,
-				check_len,
+				check_hash: check.hash,
+				check_len: check.len,
 				params: f.params()?,
-				blobs: f.blobs()?.into_iter().map(|(blob, _)| blob).collect(),
+				blobs: f.blobs()?.iter().map(Blob::reference).collect(),
 				asset: f.asset_or_test("asset")?,
 				reward: f.num("reward")?,
 				check_gas: f.num("check-gas")?,
@@ -461,10 +397,7 @@ fn run(command: &str, f: &Flags) -> Result<(), String> {
 				disclosure_window: if f.has("disclosure-window") { f.num("disclosure-window")? } else { 0 },
 				bind_claim: f.has("bind-claim"),
 			};
-			let maker_id = maker.verifying_key().to_bytes();
-			let message = witness_types::create_message(service, &maker_id, nonce, &terms);
-			let signature = maker.sign(&message).to_bytes();
-			Op::CreateBounty { maker: maker_id, nonce, terms, signature }
+			witness_cli::create_bounty(service, &maker, nonce, terms)
 		},
 		"commit" => {
 			let service: u32 = f.num("service")?;
@@ -478,118 +411,52 @@ fn run(command: &str, f: &Flags) -> Result<(), String> {
 				&f.salt()?,
 			);
 			eprintln!("commitment 0x{}", to_hex(&commitment));
-			let committer_id = committer.verifying_key().to_bytes();
-			let message =
-				witness_types::commit_message(service, bounty_id, &committer_id, nonce, &commitment);
-			let signature = committer.sign(&message).to_bytes();
-			Op::Commit { bounty_id, committer: committer_id, nonce, commitment, signature }
+			witness_cli::commit(service, &committer, nonce, bounty_id, commitment)
 		},
 		"reveal" => {
-			// Extrinsic 0 is the check, whole; 1 the plain blobs, then the trusted subjects; 2 the
-			// citations, if any; then the witness, if it's long.
-			let (check_hash, _, check) = f.check()?;
-			let blobs = f.blobs()?;
-			let mut given = Blobs::new();
-			let mut subjects = Vec::new();
-			let mut plain = Vec::new();
-			for (_, blob) in &blobs {
-				match blob {
-					Blob::Attested(cited, entry) => subjects.push((cited.clone(), *entry)),
-					Blob::Plain(data) => {
-						plain.push(BlobAt { extrinsic: 1, index: given.len() as u32 });
-						given.push(data.clone());
-					},
-				}
-			}
-			subjects.extend(f.trust()?);
-			let (claims, trusted) = cite(&subjects, 1, &mut given)?;
-			let dir = f.extrinsics()?;
-			let citations = write_extrinsics(dir, &check, &[given], Citations { claims, trusted })?;
-			let witness = extrinsic_witness(dir, f.witness()?, citations.map_or(2, |c| c + 1))?;
-			Op::Reveal {
+			let (check, blobs, trust, dir) = (f.check()?, f.blobs()?, f.trust()?, f.extrinsics()?);
+			let built = witness_cli::reveal(Reveal {
+				check,
+				blobs,
+				trust,
+				witness: f.witness()?,
 				bounty_id: f.num("bounty")?,
-				check_hash,
 				params: f.params()?,
-				blobs: blobs.into_iter().map(|(blob, _)| blob).collect(),
-				check: 0,
-				plain,
-				citations,
 				check_gas: f.num("check-gas")?,
 				hunter: f.account("hunter")?,
 				salt: f.salt()?,
-				witness,
-			}
+			})?;
+			write_extrinsics(dir, &built.extrinsics)?;
+			built
 		},
-		"finalize" => Op::Finalize { bounty_id: f.num("bounty")? },
+		"finalize" => witness_cli::finalize(f.num("bounty")?),
 		"reclaim" => {
-			let service: u32 = f.num("service")?;
+			let service = f.num("service")?;
 			let bounty_id = f.num("bounty")?;
-			let maker = f.key("maker")?;
-			let nonce = f.num("nonce")?;
-			let maker_id = maker.verifying_key().to_bytes();
-			let message = witness_types::reclaim_message(service, bounty_id, &maker_id, nonce);
-			let signature = maker.sign(&message).to_bytes();
-			Op::Reclaim { bounty_id, maker: maker_id, nonce, signature }
+			witness_cli::reclaim(service, &f.key("maker")?, f.num("nonce")?, bounty_id)
 		},
-		"release" => Op::Release { bounty_id: f.num("bounty")?, commitment: f.hash("commitment")? },
+		"release" => Op::Release { bounty_id: f.num("bounty")?, commitment: f.hash("commitment")? }.into(),
 		"attest" => {
-			// Extrinsic 0 is the check, whole; 1 the subjects; 2 the trusted subjects; 3 the
-			// citations, if any; then the witness, if it's long.
-			let service: u32 = f.num("service")?;
+			let service = f.num("service")?;
 			let attester = f.key("attester")?;
 			let nonce = f.num("nonce")?;
-			let (check_hash, _, check) = f.check()?;
+			let check = f.check()?;
 			let has_params = ["params", "params-str", "params-u128", "params-blake2b"].iter().any(|p| f.has(p));
-			let params = if has_params { f.params()? } else { vec![] };
-			let subjects: Blobs = f.list("subjects")?.into_iter().map(read).collect::<Result<_, _>>()?;
-			let mut given = Blobs::new();
-			let (claims, trusted) = cite(&f.trust()?, 2, &mut given)?;
-			let parents: Vec<AttestationId> = claims.iter().map(AttestationClaim::id).collect();
-			let leaves: Vec<Hash> = subjects.iter().map(|s| merkle::leaf(&blake2b256(s))).collect();
-			let claim = AttestationClaim {
-				check_hash,
-				params_hash: blake2b256(&params),
-				subjects_root: merkle::root(&leaves),
-				subject_count: subjects.len() as u32,
-				parents_root: witness_types::parents_root(&parents),
-			};
 			let has_witness = ["witness", "witness-str", "witness-u64", "witness-file"].iter().any(|w| f.has(w));
+			let params = if has_params { f.params()? } else { vec![] };
+			let subjects = f.list("subjects")?.into_iter().map(read).collect::<Result<_, _>>()?;
+			let trust = f.trust()?;
 			let witness = if has_witness { f.witness()? } else { vec![] };
-			write(f.str("claim-out")?, &(claim.clone(), subjects.clone()).encode())?;
-			let dir = f.extrinsics()?;
-			let citations = write_extrinsics(dir, &check, &[subjects, given], Citations { claims, trusted })?;
-			let witness = extrinsic_witness(dir, witness, citations.map_or(3, |c| c + 1))?;
-			eprintln!("attestation 0x{}", to_hex(&claim.id()));
-			let attester_id = attester.verifying_key().to_bytes();
-			let message = witness_types::attest_message(service, &attester_id, nonce, &claim.id());
-			let signature = attester.sign(&message).to_bytes();
-			Op::Attest {
-				attester: attester_id,
-				nonce,
-				check_hash,
-				check: 0,
-				params,
-				subjects: 1,
-				citations,
-				witness,
-				check_gas: f.num("check-gas")?,
-				signature,
-			}
+			let (claim_out, dir) = (f.str("claim-out")?, f.extrinsics()?);
+			let attest = Attest { check, params, subjects, trust, witness, check_gas: f.num("check-gas")? };
+			let (built, cited) = witness_cli::attest(service, &attester, nonce, attest)?;
+			write(claim_out, &cited.encode())?;
+			write_extrinsics(dir, &built.extrinsics)?;
+			eprintln!("attestation 0x{}", to_hex(&cited.0.id()));
+			built
 		},
 		_ => return Err(format!("unknown command {command}")),
 	};
-	println!("0x{}", to_hex(&op.encode()));
+	println!("0x{}", to_hex(&built.payload()));
 	Ok(())
-}
-
-fn to_hex(bytes: &[u8]) -> String {
-	bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn from_hex(s: &str) -> Option<Vec<u8>> {
-	let s = s.strip_prefix("0x").unwrap_or(s);
-	if s.len() % 2 != 0 {
-		return None;
-	}
-	(0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
 }

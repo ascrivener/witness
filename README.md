@@ -188,18 +188,22 @@ rules/                     refine and accumulate rules, host-independent and uni
 service/                   the JAM service: host-call glue around `rules` (jam-pvm-common 0.1.29)
 check/                     `declare_check!` and `declare_full_check!` for writing checks, and an allocator
 checks/factor/             sample: x is a nontrivial factor of N (params: N)
+checks/factor-all/         sample: x is nontrivial factors of N1, ..., Nk, one each (params: the Ns)
 checks/blake2b-preimage/   sample: x is a Blake2b-256 preimage of H (params: H)
 checks/dictionary/         sample: x is dictionary words hashing to D leading zero bits (blob: the
                            dictionary; params: D)
 checks/sorted-words/       sample that attests: as dictionary, over attested sorted word volumes
 tools/witness-cli/         builds work-item payloads as hex, and reads state (`witness`)
 tools/witness-sim/         runs ops natively in place of a testnet, checks in PolkaVM
+tools/witness-mcp/         an MCP server: the market for an AI agent, within limits its operator sets
 tools/mock-token/          a test-only token service's rules: deposits into and withdrawals from
                            witness, as a real one would send and take them
 tools/mock-token-service/  that, as a JAM service
 tools/full-gas-spec/       raises a PolkaJam dev chain spec's refine limit to the full spec's
 scripts/e2e.sh             end-to-end test on a local PolkaJam testnet
 scripts/jam-submit.py      submits work packages with extrinsics, several items to one
+scripts/mcp/               demo of agents trading through witness-mcp (`demo.py`), a small MCP client, and
+                           what the server runs to read a node
 scripts/attest-batches.py  attests a DAG of batches in parallel: several attesters, several batches
                            to a package
 ```
@@ -242,7 +246,8 @@ of what fits and of the node's behavior. Use it while iterating:
 WITNESS_SIM=1 scripts/e2e.sh          # the full run, in about 7 seconds
 ```
 
-CI (`.github/workflows/ci.yml`) runs the unit tests and builds the blobs. Against a testnet the
+CI (`.github/workflows/ci.yml`) runs the unit tests, builds the blobs and runs the
+[witness-mcp demo](docs/mcp.md#the-demo). Against a testnet the
 end-to-end script needs a PolkaJam release, so run it locally. It submits every item with
 `scripts/jam-submit.py`, since `jamt item` can't attach the extrinsics reveals and attestations
 carry. It starts its own testnet, deploys, and checks the
@@ -322,6 +327,16 @@ verifies `input.subjects()` (the untrusted blobs) given `input.trusted()`. In re
 can rely on trusted blobs, which its own attest mode accepted, and must verify untrusted ones. With `witness-check`'s `alloc` feature the check gets a global allocator, so `alloc`
 types (`Vec`, `BTreeMap`) work. Checks get no other host calls, so no logging or I/O. The stack is
 8 KiB unless the check raises it with `polkavm_derive::min_stack_size!`.
+
+## Using it from an AI agent
+
+`tools/witness-mcp` is a server for the Model Context Protocol, with which Claude Code, say, can find, solve,
+post and settle bounties. It works on a simulated chain by default. [docs/mcp.md](docs/mcp.md) is
+its guide. To see agents trade through it, which takes a few seconds:
+
+```bash
+python3 scripts/mcp/demo.py
+```
 
 ## Using it by hand
 
