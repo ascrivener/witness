@@ -1,6 +1,7 @@
 # An MCP server for witness
 
-Status: being built. This is the design and the contract its parts are written against.
+Status: built, in `tools/witness-mcp`. It has run against the simulator and stand-ins for a node, not a
+real one. [The guide](../mcp.md) says how to use it. This says why it is as it is.
 
 `witness-mcp` lets an AI agent take part in the market: find bounties, solve them, post them, and
 buy results from other agents. It is an adapter. It adds nothing to the service, its state or its
@@ -133,7 +134,8 @@ awaiting_approval -> prepared -> submitted -> applied
   arguments is an error.
 - `commit_witness` runs the check first and refuses a witness it doesn't accept, a bounty that
   isn't open, and one it has already committed to. `reveal_witness` takes everything from the
-  journal.
+  journal. It runs the check again, and a "no" stops it, but a check that can't be run this time
+  doesn't: it said yes before, and not revealing would lose the deposit.
 
 ## Artifacts
 
@@ -173,7 +175,7 @@ also as `structuredContent`. Errors set `isError` with `{ "error": CODE, "messag
 | `finalize_bounty`, `reclaim_bounty` | `bounty` | |
 | `create_attestation` | `check`, `params`, `subjects`, `trust`, `witness`, `check_gas` | pays the attest deposit |
 | `resume_operation` | `operation` | after an approval or an interruption |
-| `disclose_witness` | `bounty` | returns the committed witness and salt, to show the maker privately |
+| `disclose_witness` | `bounty`, `offset` | returns the committed witness and salt, to show the maker privately |
 
 A blob or `trust` entry is `{ "artifact": HASH }` for a plain blob, or
 `{ "attestation": ID, "entry": N }`. `dry_run` runs the preflight and the policy and returns the
@@ -199,7 +201,7 @@ pieces from outsiders only: whoever holds all of them can commit to the parent f
 **The chain pays for a valid reveal, not for delivery.** State keeps the witness's hash. A buyer who
 needs the bytes gets them from the hunter's disclosure, the exchange, or JAM's data availability.
 
-## The parts, and who writes what
+## The parts, as the work was split
 
 1. **Libraries** (`tools/witness-cli`, `tools/witness-sim`, `checks/factor-all`). Behaviour of both
    binaries stays as it is.
