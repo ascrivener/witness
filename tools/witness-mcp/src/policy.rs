@@ -40,6 +40,17 @@ pub fn cost(
 	Ok(cost)
 }
 
+/// The balances `effects` leave `account` with, of the assets they touch.
+pub fn balances_after(effects: &witness_rules::Effects, account: &AccountId) -> Cost {
+	let balance = |(key, value): (&Vec<u8>, &Option<Vec<u8>>)| match codec::DecodeAll::decode_all(&mut &key[..]) {
+		Ok(StorageKey::Balance(owner, asset)) if owner == *account => {
+			Some((asset, value.as_ref().map_or(Some(0), |v| codec::DecodeAll::decode_all(&mut &v[..]).ok())?))
+		},
+		_ => None,
+	};
+	effects.writes.iter().filter_map(balance).collect()
+}
+
 /// Whether `policy` lets `tool` be used at all.
 pub fn check_tool(policy: &Policy, tool: &str) -> Result<()> {
 	if policy.allow.contains(tool) {

@@ -120,6 +120,9 @@ pub struct Signed {
 	pub payload: Bytes,
 	/// The hashes of its extrinsics, which are in the journal's own directory.
 	pub extrinsics: Vec<Hex>,
+	/// What refine made of it, an encoded `Verified`: whether it could still apply is accumulate's to
+	/// say, with no need to run a check again.
+	pub verified: Bytes,
 	/// The next bounty id when it was signed: one it creates has at least this.
 	pub next_bounty: BountyId,
 }
@@ -142,6 +145,11 @@ pub struct Operation {
 	#[serde(serialize_with = "write_cost", deserialize_with = "read_cost")]
 	pub cost: Cost,
 	pub signed: Option<Signed>,
+	/// When it was last handed to the chain.
+	pub sent: Option<u64>,
+	/// It failed, and never can apply. Not so if the chain refused it for now, on its balance say:
+	/// somebody could send the same bytes again, until another operation uses its nonce.
+	pub settled: bool,
 	/// Why it's in this state, if there's more to say.
 	pub reason: Option<String>,
 	/// The bounty it created, once applied.
@@ -285,6 +293,25 @@ impl Journal {
 			.collect()
 	}
 
+	/// Save `operation`, which is done, and forget its extrinsics unless another still needs them.
+	pub fn save_done(&mut self, operation: Operation) -> io::Result<()> {
+		let id = operation.id.clone();
+		self.save(operation)?;
+		if let (Some(_), Some(operation)) = (&self.lock, self.get(&id)) {
+			self.drop_extrinsics(operation);
+		}
+		Ok(())
+	}
+
+	fn drop_extrinsics(&self, operation: &Operation) {
+		for x in operation.signed.iter().flat_map(|s| &s.extrinsics) {
+			let needed = |o: &Operation| o.state.in_flight() && o.signed.as_ref().is_some_and(|s| s.extrinsics.contains(x));
+			if !self.operations.iter().any(needed) {
+				let _ = fs::remove_file(self.dir.join("extrinsics").join(hex(&x.0)));
+			}
+		}
+	}
+
 	/// How much of `asset` counts against its daily limit at `now`, leaving operation `but` out:
 	/// what's applied counts for a day from then, and what may yet apply counts until it's settled.
 	pub fn spent(&self, asset: Asset, now: u64, but: Option<&str>) -> Amount {
@@ -295,7 +322,8 @@ impl Journal {
 				State::AwaitingApproval | State::Prepared | State::Submitted => true,
 				// A clock set back only makes it count for longer.
 				State::Applied => o.changed.saturating_add(DAY) > now,
-				State::Denied | State::Failed => false,
+				State::Failed => !o.settled,
+				State::Denied => false,
 			})
 			.filter_map(|o| o.cost.get(&asset))
 			.fold(0, |sum: Amount, a| sum.saturating_add(*a))
@@ -362,6 +390,8 @@ mod tests {
 			terms: Value::Null,
 			cost: [(TEST_ASSET, cost)].into(),
 			signed: None,
+			sent: None,
+			settled: false,
 			reason: None,
 			bounty: None,
 			applied_at: None,
@@ -435,15 +465,17 @@ mod tests {
 			(State::Applied, 10_000, t - DAY),
 			(State::Applied, 100_000, t + DAY), // the clock was set back
 			(State::Denied, 1_000_000, t),
-			(State::Failed, 1_000_000, t),
+			(State::Failed, 1_000_000, t), // could still apply
+			(State::Failed, 10_000_000, t),
 		]
 		.into_iter()
 		.enumerate()
 		{
-			j.save(operation(&i.to_string(), i as u64, state, cost, changed)).unwrap();
+			let settled = cost == 10_000_000;
+			j.save(Operation { settled, ..operation(&i.to_string(), i as u64, state, cost, changed) }).unwrap();
 		}
-		assert_eq!(j.spent(TEST_ASSET, t, None), 101_111);
-		assert_eq!(j.spent(TEST_ASSET, t, Some("2")), 101_011);
+		assert_eq!(j.spent(TEST_ASSET, t, None), 1_101_111);
+		assert_eq!(j.spent(TEST_ASSET, t, Some("2")), 1_101_011);
 		assert_eq!(j.spent(Asset { service: 1, id: 0 }, t, None), 0);
 	}
 }

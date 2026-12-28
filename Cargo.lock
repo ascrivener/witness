@@ -804,7 +804,9 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "witness-cli",
  "witness-rules",
+ "witness-sim",
  "witness-types",
 ]
 
