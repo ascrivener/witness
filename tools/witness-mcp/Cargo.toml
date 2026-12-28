@@ -8,5 +8,9 @@ authors.workspace = true
 
 [dependencies]
 witness-types = { workspace = true, features = ["std"] }
+witness-rules = { workspace = true, features = ["faucet"] }
+codec = { workspace = true, features = ["std"] }
+ed25519-dalek = { workspace = true, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+libc = "0.2"
