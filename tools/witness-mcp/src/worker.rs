@@ -128,7 +128,11 @@ pub fn child(
 }
 
 fn limit(resource: libc::__rlimit_resource_t, value: u64) -> std::io::Result<()> {
-	let limit = libc::rlimit { rlim_cur: value as _, rlim_max: value as _ };
+	limit_between(resource, value, value)
+}
+
+fn limit_between(resource: libc::__rlimit_resource_t, soft: u64, hard: u64) -> std::io::Result<()> {
+	let limit = libc::rlimit { rlim_cur: soft as _, rlim_max: hard as _ };
 	// SAFETY: `limit` outlives the call, which only reads it.
 	if unsafe { libc::setrlimit(resource, &limit) } != 0 {
 		return Err(std::io::Error::last_os_error());
@@ -145,7 +149,9 @@ pub fn limit_self(memory_mb: u64, seconds: u64) -> std::io::Result<()> {
 	};
 	limit(libc::RLIMIT_CORE, 0)?;
 	limit(libc::RLIMIT_AS, memory_mb.saturating_mul(1 << 20))?;
-	limit(libc::RLIMIT_CPU, seconds)
+	// At the hard limit the kernel sends SIGKILL, which looks like running out of memory. The soft
+	// one's SIGXCPU says what it was.
+	limit_between(libc::RLIMIT_CPU, seconds, seconds.saturating_add(1))
 }
 
 /// `check-worker MEMORY_MB SECONDS`, with the gas, check and arguments on stdin.

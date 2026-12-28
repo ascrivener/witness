@@ -488,13 +488,29 @@ impl Server {
 		let slot = b.terms.expiry.saturating_sub(1);
 		let record = CommitRecord { slot, committer: hunter, deposit_asset: b.terms.asset, deposit: 0 };
 		let from = reveal_from(&record, &b.terms);
+		let params = b.terms.params.clone();
 		let mut assumed = witness_rules::Effects::default();
 		assumed.writes.insert(StorageKey::Commitment(id, commitment).encode(), Some(record.encode()));
 		assumed.writes.insert(StorageKey::Bounty(id).encode(), Some(Bounty { status: BountyStatus::Open, ..b }.encode()));
 		view.assume(&assumed);
-		let refused = view.accumulate(verified, from)?.err();
-		let unattested = refused == Some("no such attestation");
-		Ok(Judged { refused: refused.filter(|_| !unattested).map(str::to_string), gas, unattested })
+		// An attestation can still be made before the reveal, but nothing else that's wrong can be
+		// put right, so look past the ones missing.
+		let mut unattested = false;
+		if let Verified::Reveal { attestations, check_hash, .. } = &verified {
+			let params_hash = blake2b256(&params);
+			let mut missing = witness_rules::Effects::default();
+			for id in attestations {
+				let key = StorageKey::Attestation(*id);
+				if view.get::<Attestation>(&key)?.is_none() {
+					let made = Attestation { check_hash: *check_hash, params_hash, slot, attester: hunter };
+					missing.writes.insert(key.encode(), Some(made.encode()));
+				}
+			}
+			unattested = !missing.writes.is_empty();
+			view.assume(&missing);
+		}
+		let refused = view.accumulate(verified, from)?.err().map(str::to_string);
+		Ok(Judged { refused, gas, unattested })
 	}
 
 	fn get_status(&mut self) -> Result<Value> {

@@ -1,10 +1,8 @@
 //! The real program, over stdio, on a simulated chain.
 
-mod support;
-
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::symlink};
-use support::*;
+use crate::support::*;
 
 const GOOD: &str = "aa01";
 const BAD: &str = "aa02";
@@ -114,6 +112,26 @@ fn killed_at_any_point_a_commitment_lands_once_and_is_revealed() {
 		assert_eq!(b.call("get_solution", on(0))["found"], true, "{point}");
 		assert_eq!(fs::read_dir(bob.dir.join("state/extrinsics")).unwrap().count(), 0, "{point}");
 	}
+}
+
+#[test]
+fn killed_waiting_for_approval_it_asks_again() {
+	let world = World::new();
+	let bob = world.agent("bob");
+	bob.serve().call("create_bounty", bounty("ends-in-one", 100));
+	bob.configure(|c| c["policy"]["limits"]["test"]["approve_above"] = json!("0"));
+	let mut dying = bob.serve_until("recorded");
+	assert_eq!(dying.try_call("commit_witness", good(0)), None);
+	drop(dying);
+	assert!(!bob.run(&["approvals"]).unwrap().contains("commit_witness"));
+	let mut b = bob.serve();
+	let waiting = b.call("list_operations", json!({ "state": "awaiting_approval" }))["operations"][0]["operation"].clone();
+	assert!(bob.run(&["approvals"]).unwrap().contains(waiting.as_str().unwrap()));
+	bob.run(&["approve", waiting.as_str().unwrap()]).unwrap();
+	// It commits to the witness and salt it recorded, so it can reveal them.
+	assert_eq!(b.call("resume_operation", json!({ "operation": waiting }))["state"], "applied");
+	pass(&mut b, 1);
+	assert_eq!(b.call("reveal_witness", on(0))["state"], "applied");
 }
 
 #[test]
@@ -327,10 +345,13 @@ fn hostile_checks() {
 	let mut b = bob.serve();
 	assert_eq!(b.error("evaluate_witness", good(4)), "check_timeout");
 	assert_eq!(b.error("commit_witness", good(4)), "check_timeout");
-	assert_eq!(b.call("get_status", json!({}))["slot"].is_u64(), true);
+	assert!(b.call("get_status", json!({}))["slot"].is_u64());
 	drop(b);
 	bob.configure(|c| c["check_limits"] = json!({ "memory_mb": 64, "seconds": 60 }));
-	assert_eq!(bob.serve().error("evaluate_witness", good(5)), "check_crashed");
+	let mut b = bob.serve();
+	assert_eq!(b.error("evaluate_witness", good(5)), "check_crashed");
+	assert_eq!(b.call("evaluate_witness", good(3))["reason"], "the check said no", "others have enough");
+	drop(b);
 	bob.configure(|c| c["check_limits"] = json!({ "gas": 1000 }));
 	assert_eq!(bob.serve().error("evaluate_witness", good(4)), "check_over_limit");
 }
@@ -436,6 +457,7 @@ fn attested_work() {
 	let witness = |hex: &Value| json!({ "bounty": 0, "witness": { "hex": hex }, "trust": trust });
 	let unbound = b.call("evaluate_witness", witness(&json!("aa")));
 	assert_eq!(unbound["accepted"], false, "{unbound}");
+	assert_eq!(b.error("commit_witness", witness(&json!("aa"))), "witness_rejected");
 	let committed = b.call("commit_witness", witness(&planned));
 	assert_eq!((&committed["state"], committed["warnings"].is_array()), (&json!("applied"), true));
 	assert_eq!(b.error("reveal_witness", on(0)), "refused");
