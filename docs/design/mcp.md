@@ -205,7 +205,7 @@ needs the bytes gets them from the hunter's disclosure, the exchange, or JAM's d
    binaries stays as it is.
    - `witness_cli` (lib): typed builders returning `Built { op: Op, extrinsics: Vec<Vec<u8>> }`,
      with no file access: `create_bounty`, `commit`, `reveal`, `finalize`, `reclaim`, `attest`,
-     `mint`, plus `Cited`, `cite`, `to_hex`, `from_hex`. Signing ones take `&SigningKey`, the
+     `mint` (`attest` also returns the claim, for citing it later), plus `Cited`, `cite`, `to_hex`, `from_hex`. Signing ones take `&SigningKey`, the
      service id and the nonce. `main.rs` calls them.
    - `witness_sim` (lib): `Sim::open(dir)`, `slot()` (reads, passes none), `pass_slots(n)`,
      `storage(key)`, `submit(payload, extrinsics) -> Result<(), String>` (the reason it wasn't

@@ -1,0 +1,15 @@
+[package]
+name = "factor-all-check"
+description = "Sample witness check: x is nontrivial factors of all of the bounty's numbers"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# A check has one entry point at pc 0, which is the authorizer layout.
+[package.metadata.jam]
+type = "authorizer"
+
+[dependencies]
+witness-check.workspace = true
+polkavm-derive.workspace = true
