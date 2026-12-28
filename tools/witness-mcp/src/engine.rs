@@ -6,18 +6,18 @@ use crate::{
 	artifacts::Artifacts,
 	chain::{Chain, ChainError, Submitted},
 	config::Config,
-	error::{Result, error, retryable},
+	error::{Result, ToolError, error, retryable},
 	files::{Workspace, hex, random},
 	journal::{Action, Bytes, Hex, Journal, Operation, Signed, State, Trust, crash_point, now},
 	market::Phase,
 	policy::{self, Cost},
 	rules::{self, View},
-	worker::Runner,
+	worker::{Ran, Runner},
 };
 use codec::{DecodeAll, Encode};
 use ed25519_dalek::SigningKey;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap};
 use witness_cli::{Attest, Blob, Built, Cited, Reveal};
 use witness_types::{
 	AccountId, Attestation, AttestationId, BlobRef, BountyId, BountyStatus, BountyTerms, CommitRecord, Gas, Hash, StorageKey,
@@ -72,6 +72,23 @@ pub struct Preflight {
 	pub cost: Cost,
 	pub gas: Option<Gas>,
 	pub effects: witness_rules::Effects,
+	pub warning: Option<String>,
+}
+
+/// For a check that said yes when its witness was committed to. Failing to run it again, on a machine
+/// that's busier or with lower limits, is no reason to lose the reward and the deposit.
+struct SaidYes<'a> {
+	runner: &'a dyn Runner,
+	failed: RefCell<Option<ToolError>>,
+}
+
+impl Runner for SaidYes<'_> {
+	fn run(&self, blob: &[u8], args: &[u8], gas: Gas) -> Result<Ran> {
+		self.runner.run(blob, args, gas).or_else(|e| {
+			*self.failed.borrow_mut() = Some(e);
+			Ok((Ok(()), 0))
+		})
+	}
 }
 
 /// What the chain says of an op that was signed.
@@ -209,7 +226,12 @@ impl Context {
 		let me = self.me()?;
 		let nonce = view.nonce(&me)?;
 		let (built, signed) = self.build(view, journal, action, nonce)?;
-		let (verified, gas) = rules::refine(built.op.clone(), &built.extrinsics, self.service(), &*self.runner)?;
+		let said_yes = SaidYes { runner: &*self.runner, failed: RefCell::new(None) };
+		let runner: &dyn Runner = if matches!(action, Action::Reveal { .. }) { &said_yes } else { &*self.runner };
+		let (verified, gas) = rules::refine(built.op.clone(), &built.extrinsics, self.service(), runner)?;
+		let failed = said_yes.failed.take();
+		let gas = gas.filter(|_| failed.is_none());
+		let warning = failed.map(|e| format!("the check, which accepted this witness before the commitment, couldn't be run again: {}", e.message));
 		if let Verified::Rejected(rejection) = &verified {
 			return error("rejected", rules::why(rejection));
 		}
@@ -218,7 +240,7 @@ impl Context {
 			Err(reason) => return refused(reason),
 		};
 		let cost = policy::cost(&effects, &me, |asset| view.balance(&me, asset))?;
-		Ok(Preflight { built, verified, nonce: signed.then_some(nonce), cost, gas, effects })
+		Ok(Preflight { built, verified, nonce: signed.then_some(nonce), cost, gas, effects, warning })
 	}
 
 	/// What the chain says became of `op`.
@@ -263,7 +285,7 @@ impl Context {
 						{
 							Fate::Landed { bounty: None, note: None }
 						},
-						_ => Fate::Landed { bounty: None, note: Some("an earlier commitment leads") },
+						_ => Fate::Landed { bounty: None, note: Some("another commitment leads. This one's record is gone: it was revealed, or it was too late to be and was deleted") },
 					});
 				}
 			},

@@ -206,7 +206,7 @@ fn limits() {
 	let bob = world.agent("bob");
 	bob.configure(|c| {
 		c["policy"]["limits"]["test"] = json!({ "per_op": "300", "per_day": "500", "approve_above": "300" });
-		c["policy"]["allow"] = json!(["create_bounty", "commit_witness", "reclaim_bounty"]);
+		c["policy"]["allow"] = json!(["create_bounty", "commit_witness", "reveal_witness", "reclaim_bounty"]);
 	});
 	let mut b = bob.serve();
 	assert_eq!(b.error("create_bounty", bounty("accepts", 301)), "over_per_op");
@@ -232,8 +232,13 @@ fn limits() {
 	let names: Vec<&str> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
 	assert!(names.contains(&"commit_witness") && !names.contains(&"disclose_witness"));
 
-	bob.configure(|c| c["policy"]["limits"] = json!({}));
 	drop(b);
+	bob.configure(|c| c["policy"]["allow"] = json!(["create_bounty", "commit_witness"]));
+	assert!(bob.serve().last_words().contains("without reveal_witness"));
+	bob.configure(|c| {
+		c["policy"]["allow"] = json!(["create_bounty"]);
+		c["policy"]["limits"] = json!({});
+	});
 	assert_eq!(bob.serve().error("create_bounty", bounty("accepts", 1)), "no_limit_set");
 }
 
@@ -357,6 +362,24 @@ fn hostile_checks() {
 }
 
 #[test]
+fn a_reveal_does_not_wait_for_a_check_that_cannot_be_run_again() {
+	let world = World::new();
+	let bob = world.agent("bob");
+	let mut b = bob.serve();
+	b.call("create_bounty", bounty("ends-in-one", 100));
+	b.call("commit_witness", good(0));
+	pass(&mut b, 1);
+	drop(b);
+	bob.configure(|c| c["check_limits"] = json!({ "gas": 1 }));
+	let mut b = bob.serve();
+	assert_eq!(b.error("evaluate_witness", good(0)), "check_over_limit");
+	let revealed = b.call("reveal_witness", on(0));
+	assert_eq!(revealed["state"], "applied");
+	assert!(revealed["warnings"][0].as_str().unwrap().contains("couldn't be run again"), "{revealed}");
+	assert_eq!(world.balance(&bob), 900);
+}
+
+#[test]
 fn files_stay_in_the_workspace() {
 	let world = World::new();
 	let bob = world.agent("bob");
@@ -375,6 +398,12 @@ fn files_stay_in_the_workspace() {
 	drop(b);
 	bob.configure(|c| c["workspace"] = json!("."));
 	assert!(bob.serve().last_words().contains("inside the workspace"));
+	bob.configure(|c| {
+		c["workspace"] = json!("workspace");
+		c["state_dir"] = json!("workspace/new/state");
+	});
+	assert!(bob.serve().last_words().contains("inside the workspace"));
+	assert!(!exists(&workspace.join("new")), "refused before anything is made there");
 }
 
 #[test]
@@ -453,6 +482,8 @@ fn attested_work() {
 	assert_eq!(a.error("create_bounty", with(bounty("accepts", 1), json!({ "blobs": [{ "attestation": id, "entry": 2 }] }))), "invalid_input");
 	a.call("create_bounty", with(bounty("accepts", 100), json!({ "blobs": blobs, "bind_claim": true })));
 	let planned = b.call("create_attestation", with(attest("two"), json!({ "dry_run": true })))["terms"]["attestation"].clone();
+	let published = |id: &Value| exists(&world.dir.join("exchange/claims").join(id.as_str().unwrap()));
+	assert!(published(&id) && !published(&planned), "a claim is published once it's recorded");
 	let trust = json!([{ "attestation": planned, "entry": 0 }]);
 	let witness = |hex: &Value| json!({ "bounty": 0, "witness": { "hex": hex }, "trust": trust });
 	let unbound = b.call("evaluate_witness", witness(&json!("aa")));

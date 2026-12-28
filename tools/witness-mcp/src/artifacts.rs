@@ -44,8 +44,8 @@ pub struct Artifacts {
 	exchange: Option<PathBuf>,
 }
 
-fn read_checked(dir: &Path, hash: &Hash) -> Option<Vec<u8>> {
-	read_regular(&dir.join("blobs").join(hex(hash)), MAX_FILE).ok().filter(|data| blake2b256(data) == *hash)
+fn read_checked(dir: &Path, hash: &Hash, max: u64) -> Option<Vec<u8>> {
+	read_regular(&dir.join("blobs").join(hex(hash)), max).ok().filter(|data| blake2b256(data) == *hash)
 }
 
 /// The claim at the start of a claim file.
@@ -99,7 +99,24 @@ impl Artifacts {
 		known
 			.filter_map(|k| fs::read(&k.file).ok())
 			.find(|data| blake2b256(data) == *hash)
-			.or_else(|| self.dirs().find_map(|dir| read_checked(dir, hash)))
+			.or_else(|| self.dirs().find_map(|dir| read_checked(dir, hash, MAX_FILE)))
+	}
+
+	/// Whether the `len` bytes hashing to `hash` are at hand. Reads no more than that of a file: a
+	/// stranger may have put a big one there.
+	pub fn has(&self, hash: &Hash, len: u32) -> bool {
+		self.label(hash).is_some_and(|k| fs::read(&k.file).is_ok_and(|data| blake2b256(&data) == *hash))
+			|| self.dirs().any(|dir| read_checked(dir, hash, len.into()).is_some())
+	}
+
+	/// Whether an attestation's claim and subjects are at hand, reading at most `budget` bytes to
+	/// find out, and taking what it reads from it.
+	pub fn has_claim(&self, id: &AttestationId, budget: &mut u64) -> bool {
+		self.dirs().any(|dir| {
+			let Ok(data) = read_regular(&dir.join("claims").join(hex(id)), MAX_FILE.min(*budget)) else { return false };
+			*budget -= data.len() as u64;
+			decode_claim(&data).is_some_and(|cited| cited.0.id() == *id)
+		})
 	}
 
 	/// The bytes hashing to `hash`, or an error saying how to come by them.
@@ -152,7 +169,7 @@ impl Artifacts {
 	/// Keep `data` in the server's own store.
 	pub fn keep(&self, data: &[u8]) -> Result<Hash> {
 		let hash = blake2b256(data);
-		if read_checked(&self.own, &hash).is_none() {
+		if read_checked(&self.own, &hash, MAX_FILE).is_none() {
 			self.write_own("blobs", &hash, data)?;
 		}
 		Ok(hash)
@@ -178,7 +195,10 @@ impl Artifacts {
 			}
 		}
 		if used + data.len() as u64 > MAX_STORE {
-			return error("store_full", "the server's artifact store is full: the operator can clear state_dir/artifacts");
+			return error(
+				"store_full",
+				"the server's artifact store is full. The operator can clear state_dir/artifacts, but only once every commitment has been revealed: a reveal needs the artifacts kept there",
+			);
 		}
 		write_into(&self.own, kind, name, data, 0o600)?;
 		Ok(())
@@ -190,14 +210,14 @@ impl Artifacts {
 
 	/// Whether others can find `hash` in the exchange.
 	pub fn published(&self, hash: &Hash) -> bool {
-		self.exchange.as_deref().is_some_and(|dir| read_checked(dir, hash).is_some())
+		self.exchange.as_deref().is_some_and(|dir| read_checked(dir, hash, MAX_FILE).is_some())
 	}
 
 	/// Put `data` in the exchange. `false` if there is none.
 	pub fn publish(&self, data: &[u8]) -> io::Result<bool> {
 		let hash = blake2b256(data);
 		let Some(dir) = &self.exchange else { return Ok(false) };
-		if read_checked(dir, &hash).is_none() {
+		if read_checked(dir, &hash, MAX_FILE).is_none() {
 			write_into(dir, "blobs", &hash, data, 0o644)?;
 		}
 		Ok(true)
@@ -274,6 +294,33 @@ mod tests {
 		fs::remove_file(&path).unwrap();
 		std::os::unix::fs::symlink(dir.join("elsewhere"), &path).unwrap();
 		assert_eq!(a.get(&hash), None);
+	}
+
+	#[test]
+	fn looking_for_artifacts_reads_only_so_much() {
+		let dir = TempDir::new();
+		let a = store(&dir);
+		a.publish(b"12345").unwrap();
+		let hash = blake2b256(b"12345");
+		assert!(a.has(&hash, 5) && !a.has(&hash, 4) && a.has(&blake2b256(b"check"), 5));
+		let c = cited(&[&[7; 1000]]);
+		a.publish_claim(&c).unwrap();
+		let len = c.encode().len() as u64;
+		let (id, mut budget) = (c.0.id(), 2 * len);
+		assert!(a.has_claim(&id, &mut budget) && a.has_claim(&id, &mut budget) && !a.has_claim(&id, &mut budget));
+		assert_eq!(budget, 0);
+	}
+
+	#[test]
+	fn a_full_store_says_what_clearing_it_would_cost() {
+		let dir = TempDir::new();
+		let a = store(&dir);
+		a.keep(b"one").unwrap();
+		File::create(dir.join("state/artifacts/blobs/big")).unwrap().set_len(MAX_STORE).unwrap();
+		let e = a.keep(b"two").unwrap_err();
+		assert!(e.code == "store_full" && e.message.contains("only once every commitment has been revealed"));
+		// What a reveal makes public doesn't need the room.
+		assert!(a.publish(b"two").unwrap());
 	}
 
 	#[test]

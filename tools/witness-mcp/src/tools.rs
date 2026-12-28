@@ -75,6 +75,10 @@ impl Server {
 		if let Some(tool) = config.policy.allow.iter().find(|name| !tools().iter().any(|t| t.name == **name && matches!(t.kind, Kind::Changes { .. }))) {
 			return Err(format!("policy.allow: {tool} is not a tool that needs allowing"));
 		}
+		let allows = |tool: &str| config.policy.allow.contains(tool);
+		if allows("commit_witness") && !allows("reveal_witness") {
+			return Err("policy.allow has commit_witness without reveal_witness: every commitment would lose its deposit".into());
+		}
 		let mut private = vec![&*config.state_dir, &*config.approvals_dir];
 		private.extend(config.key_file.as_deref());
 		let workspace = Workspace::open(&config.workspace, &private)?;
@@ -197,7 +201,8 @@ impl Server {
 		let approve =
 			policy::check_cost(&self.cx.config.policy, &preflight.cost, |asset| self.journal.spent(asset, time, None))?;
 		let gas = preflight.gas.or(plan.gas);
-		let warnings = plan.warnings.clone();
+		let mut warnings = plan.warnings.clone();
+		warnings.extend(preflight.warning.clone());
 		let mut out = if dry_run {
 			let me = self.cx.me()?;
 			json!({
@@ -574,12 +579,12 @@ impl Server {
 		let maker = a.maker.as_deref().map(|m| hash_of(m, "maker")).transpose()?;
 		let started = Instant::now();
 		let view = View::new(&mut *self.chain)?;
-		let at_hand = AtHand::new(&self.cx);
 		let mut id = view.next_bounty()?.min(a.before.unwrap_or(BountyId::MAX));
 		let mut found = Vec::new();
 		while id > 0 && found.len() < a.limit.unwrap_or(20) && started.elapsed() < LISTING {
 			id -= 1;
 			let Some(b) = view.bounty(id)? else { continue };
+			let at_hand = AtHand::new(&self.cx);
 			let phase = Phase::of(&b, view.next());
 			let fits = a.status.as_deref().is_none_or(|s| s == phase.name())
 				&& asset.is_none_or(|a| a == b.terms.asset)
