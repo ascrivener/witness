@@ -13,6 +13,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
+      - run: python3 scripts/mcp/test.py
 
   blobs:
     runs-on: ubuntu-latest

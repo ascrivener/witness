@@ -1,21 +1,8 @@
 # witness-mcp: the market for an AI agent
 
-<!-- Outline. Sections marked TODO wait for the server. -->
-
-## What it is
-TODO
-## Trust boundaries
-TODO
-## Setup
-TODO: build, a config, Claude Code, other clients
-## Configuration
-TODO
-## Tools
-TODO
-## Operator commands
-TODO
-## The demo
-TODO
+`witness-mcp` lets an AI agent find, solve, post and settle bounties as an ordinary account, within
+limits its operator sets. The design is in [design/mcp.md](design/mcp.md). This guide is being
+written with the server: so far it has the limitations.
 
 ## Limitations
 
@@ -130,3 +117,26 @@ none takes none from its hunters.
 *Consequence:* work attested by one check is worth nothing to another, or to a new build of the same
 one, since its hash differs.
 *Today:* settle on one build of a check before attesting much with it.
+
+### Running on a node
+
+**What the agent sees is a few blocks old.** On a node, the server reads the finalized block, because a
+later one can still be undone: an agent that revealed on a commitment that was then undone would have
+shown its witness to anyone who commits next. A commitment, a bounty and a balance therefore show up
+once their block is final, not when it's made.
+*Consequence:* every step takes longer than the slots above suggest, and the more so when finality lags.
+A deadline is closer than the slot the agent sees.
+*Today:* leave some slots to spare before an expiry or the end of a claim window.
+
+**The node is believed.** The server asks the node whether it knows the pinned genesis block, and compares
+the service's code hash with the pinned one, on connecting and before every submission. That catches
+the wrong network and an upgraded service. It doesn't catch a node that lies, or one that is still syncing
+and shows an old state.
+*Today:* use a node you run, and wait for it to sync.
+
+**The genesis check hasn't been tried on a real node.** No RPC gives a chain's genesis, so the check relies on
+the node still answering `stateRoot` for its first block. It has only been tested against this repository's
+stand-in (`fake-node.py`) and stubs, not against PolkaJam, nor a node that has pruned old blocks. One that
+doesn't answer is refused, so the failure would be a server that won't start.
+
+**Only `ws://` nodes.** The repository's scripts don't speak TLS. Reach a remote node through a tunnel.
