@@ -11,6 +11,7 @@ members = [
 	"checks/sorted-words",
 	"tools/witness-cli",
 	"tools/witness-sim",
+	"tools/witness-mcp",
 	"tools/mock-token",
 	"tools/mock-token-service",
 ]
@@ -26,6 +27,7 @@ default-members = [
 	"checks/sorted-words",
 	"tools/witness-cli",
 	"tools/witness-sim",
+	"tools/witness-mcp",
 	"tools/mock-token",
 ]
 
