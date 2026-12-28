@@ -226,6 +226,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
+name = "factor-all-check"
+version = "0.1.0"
+dependencies = [
+ "polkavm-derive",
+ "witness-check",
+]
+
+[[package]]
 name = "factor-check"
 version = "0.1.0"
 dependencies = [
@@ -793,6 +801,7 @@ name = "witness-sim"
 version = "0.1.0"
 dependencies = [
  "jam-codec",
+ "libc",
  "mock-token",
  "polkavm",
  "witness-rules",
