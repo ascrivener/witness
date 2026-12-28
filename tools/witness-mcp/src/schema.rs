@@ -213,7 +213,7 @@ pub fn tools() -> Vec<Tool> {
 				json!({
 					"status": one_of(&Phase::NAMES, "open: takes commitments. expired: takes no more, and earlier ones may be revealed. reclaimable: nobody revealed. revealing: someone has, and the claim window is open. finalizable: it has closed, and the winner can be paid. claimed, reclaimed: done"),
 					"asset": string(21, "SERVICE:ID, or test"),
-					"min_reward": amount("The least reward. Needs asset, since assets don't compare"),
+					"min_reward": string(39, "The least reward, in the asset's smallest unit, as a decimal string. Needs asset, since assets don't compare"),
 					"check": string(200, "The check: its hash, or the operator's name for it"),
 					"maker": hash("The maker's account"),
 					"available_only": boolean("Only those open to commitments, whose check and blobs are all at hand"),

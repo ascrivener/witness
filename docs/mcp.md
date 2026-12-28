@@ -354,7 +354,7 @@ Find bounties, newest first. Free. Use available_only to see just those you coul
 | `check` | string of at most 200 characters | The check: its hash, or the operator's name for it. |
 | `limit` | integer, 1 to 100 | The most to return (20 if absent). |
 | `maker` | string of at most 66 characters | The maker's account (64 hex digits). |
-| `min_reward` | string of at most 39 characters | The least reward. Needs asset, since assets don't compare, in the asset's smallest unit, as a decimal string. |
+| `min_reward` | string of at most 39 characters | The least reward, in the asset's smallest unit, as a decimal string. Needs asset, since assets don't compare. |
 | `status` | one of `open`, `expired`, `reclaimable`, `revealing`, `finalizable`, `claimed`, `reclaimed` | open: takes commitments. expired: takes no more, and earlier ones may be revealed. reclaimable: nobody revealed. revealing: someone has, and the claim window is open. finalizable: it has closed, and the winner can be paid. claimed, reclaimed: done. |
 
 #### `get_bounty`
